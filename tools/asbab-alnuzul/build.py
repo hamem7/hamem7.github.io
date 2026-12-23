@@ -11,6 +11,8 @@ B = {'bu':('bukhari','صحيح البخاري','Sahih al-Bukhari'),'mu':('muslim
 # أرقام عبد الباقي لأحاديث مسلم التي تركها المصدر بلا رقم (تعليقة/متابعة ملحقة بأصلها)
 MUSLIM_NO = {7016:'2769',7017:'2769',7020:'2770',7021:'2770',7554:'3030',7555:'3030',7556:'3030'}
 REVIEWED = json.loads((pathlib.Path(__file__).parent/'reviewed.json').read_text())
+MUH = json.loads((pathlib.Path(__file__).parent/'muharrar.json').read_text())   # حكم المزيني؛ غير المذكور = سبب نزول عنده
+EXTRA = json.loads((pathlib.Path(__file__).parent/'extra.json').read_text())       # من خارج الكتب الستة
 def n(s):
     s = re.sub(r'[\u0610-\u061a\u064b-\u065f\u0670\u0640\u06d6-\u06ed\u08d3-\u08ff\u200b-\u200f\u2060\ufeff]','',s)
     s = re.sub('[أإآٱ]','ا',s).replace('ی','ي').replace('ى','ي').replace('ة','ه').replace('ؤ','و').replace('ئ','ي')
@@ -34,7 +36,7 @@ def excerpt(text, s, a, b):
     best = hits[-1] if hits else (nz[0] if nz else len(w))
     lo, hi = max(0,best-45), min(len(w),best+30)
     return ('… ' if lo else '')+' '.join(w[lo:hi])+(' …' if hi<len(w) else '')
-out, bad, used = [], [], set()
+out, bad, used, vused = [], [], set(), set()
 for ln in (pathlib.Path(__file__).parent/'entries.txt').read_text().splitlines():
     s,a,b,refs,ar,en = ln.split('|'); s,a,b = int(s),int(a),int(b); key = f'{s}:{a}-{b}'
     if b>len(Q[s]['ayahs']) or a>b: bad.append((key,'مدى خاطئ')); continue
@@ -54,7 +56,8 @@ for ln in (pathlib.Path(__file__).parent/'entries.txt').read_text().splitlines()
     if not R: continue
     sah = [r for r in R if r['_k'] in('bu','mu')]
     weak = [g for r in R[:1] for g in r['grades'] if re.search('Daif|Munkar',g['grade'])]
-    status = 'sahihayn' if sah else ('disputed' if weak else 'authenticated')
+    vkey = f'{key}/{refs.split(",")[0]}'; verdict = MUH.get(vkey,'yes'); vused.add(vkey)
+    status = 'disputed' if verdict=='no' or (weak and not sah) else ('sahihayn' if sah else 'authenticated')
     main = (sah or R)[0]; seen=set(); L=[]
     for r in R:
         if (r['book'],r['number']) in seen: continue
@@ -62,15 +65,26 @@ for ln in (pathlib.Path(__file__).parent/'entries.txt').read_text().splitlines()
     out.append(dict(id=f'{s}_{a}_{sum(1 for o in out if o["surah"]==s and o["from"]==a)+1}',surah=s,**{'from':a,'to':b},
         surahName=Q[s]['name'],surahNameEn=Q[s]['englishName'],
         ayahs=[dict(n=x['numberInSurah'],text=x['text']) for x in Q[s]['ayahs'][a-1:b]],
-        status=status,sababAr=ar,sababEn=en,evidence=dict(book=main['book'],bookEn=main['bookEn'],number=main['number'],
+        status=status,muharrar=verdict,sababAr=ar,sababEn=en,evidence=dict(book=main['book'],bookEn=main['bookEn'],number=main['number'],
         excerpt=excerpt(main['_h']['text'],s,a,b),full=main['_h']['text']),refs=L))
+for x in EXTRA:
+    s,a,b = map(int,re.split('[:-]',x['key']))
+    if not quoted(n(x['text']),s,a,b) or not EXPL.search(n(x['text'])): bad.append((x['key'],'إضافة غير صريحة'))
+    r = {k:x[k] for k in('book','bookEn','number','via') if x.get(k)}; r['grade']=x['grade']
+    out.append(dict(id=f'{s}_{a}_1',surah=s,**{'from':a,'to':b},surahName=Q[s]['name'],surahNameEn=Q[s]['englishName'],
+        ayahs=[dict(n=y['numberInSurah'],text=y['text']) for y in Q[s]['ayahs'][a-1:b]],status='authenticated',muharrar='yes',
+        sababAr=x['ar'],sababEn=x['en'],evidence=dict(book=x['book'],bookEn=x['bookEn'],number=x['number'] or '',excerpt=x['text'],full=x['text']),refs=[r]))
+out.sort(key=lambda o:(o['surah'],o['from']))
+if len({o['id'] for o in out})!=len(out): bad.append(('id','معرّف مكرر'))
+for k in set(MUH)-vused: bad.append((k,'حكم غير مستعمل'))
 for r in REVIEWED:
     if r not in used: bad.append((r,'استثناء غير مستعمل'))
 for x in bad: print(*x)
 if bad: sys.exit(1)
 D = ROOT/'docs/asbab-alnuzul'; D.mkdir(exist_ok=True)
 (D/'asbab.json').write_text(json.dumps(out,ensure_ascii=False,indent=1)+'\n')
-ST = {'sahihayn':'في الصحيحين أو أحدهما','authenticated':'صححه أو حسّنه المحدثون','disputed':'مختلف في تصحيحه — للمراجعة قبل النشر'}
+ST = {'sahihayn':'في الصحيحين أو أحدهما','authenticated':'صححه أو حسّنه المحدثون','disputed':'مختلف فيه (في صحته أو في كونه سببًا) — لا يُنشر قبل مراجعة أهل العلم'}
+MV = {'yes':'سبب نزول','qualified':'سبب نزول، مع كلام في السند يعتضد بغيره','other':'رجّح للآية سببًا آخر','no':'ليس سببًا للنزول عنده','none':'لم يرد له حكم صريح في هذا الموضع'}
 GR = lambda g: '، '.join(f"{NM.get(x['name'],x['name'])}: {TR(x['grade'])}" for x in g)
 NM = {'Al-Albani':'الألباني','Zubair Ali Zai':'زبير علي زئي','Shuaib Al Arnaut':'شعيب الأرناؤوط','Ahmad Muhammad Shakir':'أحمد شاكر','Bashar Awad Maarouf':'بشار عواد','Muhammad Muhyi Al-Din Abdul Hamid':'محيي الدين عبد الحميد','Abu Ghuddah':'أبو غدة','Muhammad Fouad Abd al-Baqi':'فؤاد عبد الباقي'}
 def TR(g):
@@ -87,11 +101,12 @@ for tier in ST:
         rng = o['from'] if o['from']==o['to'] else f"{o['from']}–{o['to']}"
         md += [f'### الآية {rng}' if o['from']==o['to'] else f'### الآيات {rng}','','﴿'+' '.join(f"{x['text']} ({x['n']})" for x in o['ayahs'][:3])+(' …' if len(o['ayahs'])>3 else '')+'﴾','',
           f"**السبب:** {o['sababAr']}",'',f"**In English:** {o['sababEn']}",'',f"**الدليل** ({o['evidence']['book']} {o['evidence']['number']}): {o['evidence']['excerpt']}",'',
-          '**المراجع:** '+' · '.join(f"{r['book']} {r['number']}"+(f" ({GR(r['grades'])})" if r.get('grades') else '') for r in o['refs']),'']
+          '**المراجع:** '+' · '.join(f"{r['book']} {r.get('number','')}"+(f" ({GR(r['grades'])})" if r.get('grades') else '')+(f" ({r['grade']})" if r.get('grade') else '')+(f"، نقلًا عن {r['via']}" if r.get('via') else '') for r in o['refs']),'',
+          f"**حكم المزيني في «المحرر»:** {MV[o['muharrar']]}",'']
 md += ['# مستبعد لأنه غير صريح في السببية','',
  'صحّ إسناده، لكن لفظه «نزلت في كذا» أو بشكٍّ من الراوي أو بلا ذكر نزول، فقد يراد به التفسير لا سبب النزول. لا يُنشر على أنه سبب نزول:','']
-md += [f'- {x}' for x in ['البقرة 115: مسلم 700','البقرة 199: البخاري 1665','آل عمران 122: البخاري 4051','آل عمران 172: البخاري 4077','النساء 6: البخاري 4575','النساء 59: البخاري 4584',
- 'النساء 65: البخاري 4585 (قال الزبير: «فما أحسب هذه الآيات إلا نزلت في ذلك»)','النساء 127: مسلم 3018','النساء 128: البخاري 4601','الأنفال 16: أبو داود 2648','التوبة 108: أبو داود 44','إبراهيم 27: البخاري 1369',
- 'الحج 11: البخاري 4742','الحج 19: البخاري 4743','السجدة 16: الترمذي 3196','الأحزاب 23: البخاري 2805 (قال أنس: «كنا نرى أو نظن»)','الأحزاب 37: البخاري 4787','الأحقاف 10: البخاري 3812 (شك الراوي)',
- 'الحجرات 9: البخاري 2691 («فبلغنا أنها أنزلت»)','الممتحنة 1: البخاري 4890 (شك الراوي في رفع ذكر الآية)','الممتحنة 8: البخاري 5978 (من قول ابن عيينة)','العلق 6–19: مسلم 2797 (شك الراوي)']]+['']
+md += [f'- {x}' for x in ['البقرة 115: مسلم 700','البقرة 199: البخاري 1665','البقرة 228: أبو داود 2281 (لم يسمِّ الحديث الآية)','آل عمران 122: البخاري 4051','آل عمران 172: البخاري 4077','النساء 6: البخاري 4575','النساء 59: البخاري 4584',
+ 'النساء 65: البخاري 4585 (قال الزبير: «فما أحسب هذه الآيات إلا نزلت في ذلك»)','النساء 127: مسلم 3018','الأنفال 16: أبو داود 2648','إبراهيم 27: البخاري 1369',
+ 'الحج 11: البخاري 4742','الحج 19: البخاري 4743','السجدة 16: الترمذي 3196','الأحزاب 37: البخاري 4787','الأحقاف 10: البخاري 3812 (شك الراوي)',
+ 'الحجرات 9: البخاري 2691 («فبلغنا أنها أنزلت»)','الممتحنة 1: البخاري 4890 (شك الراوي في رفع ذكر الآية)','الممتحنة 8: البخاري 5978 (من قول ابن عيينة)','العلق 6–19: مسلم 2797 (شك الراوي)','المجادلة 14 أو 18: مسند أحمد 2407 (اختلفت الرواية في الآية)']]+['']
 (D/'asbab.md').write_text('\n'.join(md)); print(len(out),dict(c),len({o['surah'] for o in out}))
